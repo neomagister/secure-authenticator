@@ -1,0 +1,5 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/splash_background" />
+    <item android:gravity="center" android:width="160dp" android:height="160dp" android:drawable="@drawable/splash_icon" />
+    <item android:gravity="center" android:top="180dp" android:width="240dp" android:height="54dp" android:drawable="@drawable/splash_wordmark" />
+</layer-list>

@@ -1,0 +1,4 @@
+<resources>
+    <item name="action_move_account_up" type="id" />
+    <item name="action_move_account_down" type="id" />
+</resources>

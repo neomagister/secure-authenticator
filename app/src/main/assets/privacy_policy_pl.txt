@@ -1,0 +1,29 @@
+Polityka prywatności — Secure Authenticator
+
+Wydawca: Robert Adrianowski (neomagic)
+Kontakt: neomagister@protonmail.com
+Data aktualizacji: 13 grudnia 2026 r.
+
+Dane w aplikacji
+
+Aplikacja przechowuje na urządzeniu nazwy usług i kont, opcjonalne adresy e-mail, klucze konfiguracji, parametry kodów oraz ustawienia zabezpieczeń. Dane kont są szyfrowane na urządzeniu. Aplikacja nie wymaga utworzenia konta u wydawcy, nie ma uprawnienia do internetu i nie wysyła danych na serwer wydawcy. Nie zawiera reklam ani funkcji analitycznych.
+
+Aparat, biometria i schowek
+
+Aparat jest używany po wybraniu skanowania kodu QR. Odcisk palca sprawdza system telefonu; aplikacja nie otrzymuje jego obrazu ani wzoru. Po skopiowaniu kod trafia do schowka systemowego i podlega zasadom dostępu systemu.
+
+Kopie i transfer NFC
+
+Możesz wyeksportować zaszyfrowaną kopię do wybranej lokalizacji lub zaimportować kopię. Wybrany dostawca plików, np. usługa chmurowa, może przetwarzać plik zgodnie ze swoimi zasadami. Hasło kopii podajesz samodzielnie; aplikacja nie zapisuje go jako ustawienia. Możesz także uruchomić szyfrowany transfer NFC na drugi telefon, po porównaniu i potwierdzeniu kodów na obu urządzeniach.
+
+Dobrowolne wsparcie
+
+Po wybraniu opcji wsparcia aplikacja otwiera stronę Stripe w zewnętrznej przeglądarce. Stripe i dostawca przeglądarki mogą przetwarzać informacje potrzebne do wyświetlenia strony i obsługi płatności zgodnie ze swoimi zasadami. Aplikacja nie otrzymuje danych karty ani potwierdzenia płatności.
+
+Przechowywanie i usuwanie
+
+Dane pozostają na urządzeniu do usunięcia kont w aplikacji, wyczyszczenia danych aplikacji lub jej odinstalowania. Kopie zapisane w innych lokalizacjach usuwa się osobno. Usunięcie danych może uniemożliwić odzyskanie kont. Zachowaj kody odzyskiwania usług i hasło do kopii w bezpiecznym miejscu.
+
+Kontakt
+
+W pytaniach dotyczących prywatności napisz na adres neomagister@protonmail.com. Wydawca odpowie na pytania i rozpatrzy żądania dotyczące danych, które faktycznie przetwarza, zgodnie z właściwymi przepisami. Lokalne dane kont pozostają na urządzeniu użytkownika i wydawca nie ma do nich dostępu.

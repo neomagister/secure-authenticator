@@ -1,0 +1,38 @@
+# Gradle i wygenerowane pliki
+.gradle/
+**/build/
+local.properties
+
+# Android Studio i IntelliJ IDEA
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+captures/
+
+# Pakiety i klucze podpisywania
+*.apk
+*.aab
+*.idsig
+*.ap_
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.password
+keystore.properties
+signing.properties
+
+# Lokalne zmienne środowiskowe
+.env
+.env.*
+!.env.example
+
+# Pliki systemowe
+.DS_Store
+Thumbs.db
+
+# Lokalne materiały publikacyjne i klucze
+/store/
+/signing/

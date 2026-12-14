@@ -1,0 +1,12 @@
+Secure Authenticator pomaga zarządzać kodami weryfikacji dwuetapowej na telefonie, także bez usług Google Play.
+
+• Dodawaj konta przez skanowanie kodu QR lub ręczne wpisanie klucza konfiguracji.
+• Generuj kody TOTP i HOTP. Dotknij karty, aby skopiować kod, lub przeciągnij uchwyt, aby zmienić kolejność.
+• Zabezpiecz dostęp hasłem, PIN-em albo wzorem. Na zgodnym urządzeniu możesz włączyć odcisk palca oraz korzystać z obsługiwanych kluczy bezpieczeństwa FIDO2 lub HMAC.
+• Zapisz szyfrowaną kopię kont z osobnym hasłem i przywróć ją na innym urządzeniu. Możesz też uruchomić transfer przez NFC pomiędzy telefonami z tą aplikacją.
+• Wybierz domyślny wygląd albo taktyczny HUD z czerwonymi akcentami.
+• Korzystaj z pomocy w aplikacji oraz polskiej lub angielskiej wersji językowej.
+
+Konta przechowywane są na urządzeniu. Kopia plikowa i transfer NFC wymagają Twojego działania. Zachowaj hasło do kopii oraz kody odzyskiwania udostępnione przez poszczególne usługi. Liczniki HOTP w osobnych kopiach nie synchronizują się automatycznie.
+
+Funkcje biometryczne, NFC, USB i klucze bezpieczeństwa zależą od zgodności urządzenia i używanego klucza.

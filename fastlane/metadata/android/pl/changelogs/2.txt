@@ -1,0 +1,1 @@
+Pierwsze wydanie: kody TOTP i HOTP, ochrona dostępu, szyfrowane kopie, transfer NFC i dwa motywy.

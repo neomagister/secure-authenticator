@@ -1,0 +1,29 @@
+Privacy policy — Secure Authenticator
+
+Publisher: Robert Adrianowski (neomagic)
+Contact: neomagister@protonmail.com
+Last updated: 13 December 2026
+
+Data in the app
+
+The app stores service and account names, optional email addresses, setup keys, code parameters and security settings on your device. Account data is encrypted on the device. The app does not require an account with the publisher, does not have internet permission and does not send data to a publisher server. It contains no advertising or analytics functionality.
+
+Camera, biometrics and clipboard
+
+The camera is used when you select QR scanning. Your phone's system verifies your fingerprint; the app does not receive fingerprint images or templates. When you copy a code, it is placed on the system clipboard and is subject to the operating system's access rules.
+
+Backups and NFC transfer
+
+You can export an encrypted backup to a location you choose or import a backup. Your chosen file provider, such as a cloud service, may process the file under its own policies. You supply the backup password; the app does not save it as a setting. You can also start an encrypted NFC transfer to another phone after comparing and confirming the codes on both devices.
+
+Voluntary support
+
+If you choose to support development, the app opens a Stripe page in an external browser. Stripe and the browser provider may process information needed to display the page and handle payment under their own policies. The app does not receive card details or payment confirmation.
+
+Retention and deletion
+
+Data remains on the device until you remove accounts in the app, clear app data or uninstall the app. Backup copies stored elsewhere must be deleted separately. Deleting data may prevent account recovery. Keep service recovery codes and your backup password safe.
+
+Contact
+
+For privacy questions, email neomagister@protonmail.com. The publisher will respond to questions and handle requests concerning data they actually process in accordance with applicable law. Local account data remains on your device and is not accessible to the publisher.

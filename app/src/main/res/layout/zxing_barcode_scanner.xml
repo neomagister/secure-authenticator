@@ -1,0 +1,29 @@
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+    <com.journeyapps.barcodescanner.BarcodeView
+        android:id="@+id/zxing_barcode_surface"
+        android:layout_width="match_parent" android:layout_height="match_parent" />
+    <com.journeyapps.barcodescanner.ViewfinderView
+        android:id="@+id/zxing_viewfinder_view"
+        android:layout_width="match_parent" android:layout_height="match_parent" />
+    <TextView
+        android:id="@+id/scanner_close"
+        android:layout_width="48dp" android:layout_height="48dp"
+        android:layout_gravity="top|start" android:layout_margin="20dp"
+        android:background="@drawable/scanner_chip" android:gravity="center"
+        android:text="×" android:textSize="28sp" android:textColor="#E0EBFF"
+        android:contentDescription="@string/scanner_close" android:clickable="true" android:focusable="true" />
+    <TextView
+        android:layout_width="wrap_content" android:layout_height="48dp"
+        android:layout_gravity="top|center_horizontal" android:layout_marginTop="20dp"
+        android:background="@drawable/scanner_chip" android:gravity="center"
+        android:paddingStart="20dp" android:paddingEnd="20dp"
+        android:text="@string/scanner_title" android:textStyle="bold"
+        android:textSize="14sp" android:textColor="#E0EBFF" />
+    <TextView
+        android:id="@+id/zxing_status_view"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal" android:layout_margin="28dp"
+        android:background="@drawable/scanner_chip" android:gravity="center"
+        android:paddingStart="20dp" android:paddingEnd="20dp" android:paddingTop="14dp" android:paddingBottom="14dp"
+        android:text="@string/msg_umiesc_kod_qr_w_kadrze" android:textSize="14sp" android:textColor="#E0EBFF" />
+</merge>

@@ -1,0 +1,1 @@
+Offline 2FA codes, encrypted backups and NFC transfer

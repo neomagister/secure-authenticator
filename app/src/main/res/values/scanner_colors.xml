@@ -1,0 +1,5 @@
+<resources>
+    <color name="zxing_viewfinder_laser">#95BEDA</color>
+    <color name="zxing_possible_result_points">#B8D6E6</color>
+    <color name="zxing_viewfinder_mask">#C00A1016</color>
+</resources>

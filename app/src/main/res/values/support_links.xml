@@ -1,0 +1,5 @@
+<resources>
+    <!-- Public Stripe Payment Links. -->
+    <string name="support_coffee_url" translatable="false">https://buy.stripe.com/fZudR820t7X09Um7f26g801</string>
+    <string name="support_beer_url" translatable="false">https://buy.stripe.com/fZu8wOawZfps8Qi6aY6g800</string>
+</resources>
