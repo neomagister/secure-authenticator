@@ -40,7 +40,7 @@ The debug APK is created at `app/build/outputs/apk/debug/app-debug.apk`. To run 
 ./gradlew lintDebug
 ```
 
-For a signed release, `./build-release.sh` uses the private signing stores and password files in the local, Git-ignored `signing/` directory. It creates APK and AAB files under `store/`. The private keys are not included in the repository; other developers must use their own signing credentials.
+For a signed release, `./build-release.sh` uses the private signing stores and password files in the local, Git-ignored `signing/` directory. It creates APK and AAB files under the Git-ignored `dist/` directory. The private keys are not included in the repository; other developers must use their own signing credentials.
 
 ## Privacy and limitations
 
