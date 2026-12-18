@@ -5,6 +5,7 @@
         <item name="android:statusBarColor">#0A1016</item>
         <item name="android:navigationBarColor">#0A1016</item>
         <item name="android:colorAccent">#95BEDA</item>
+        <item name="android:autofilledHighlight">@android:color/transparent</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
     <color name="splash_background">#05090D</color>
