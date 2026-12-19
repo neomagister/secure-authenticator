@@ -2,7 +2,7 @@ Privacy policy — Secure Authenticator
 
 Publisher: Robert Adrianowski (neomagic)
 Contact: neomagister@protonmail.com
-Last updated: 13 December 2026
+Last updated: 19 December 2026
 
 Data in the app
 
@@ -10,7 +10,7 @@ The app stores service and account names, optional email addresses, setup keys, 
 
 Camera, biometrics and clipboard
 
-The camera is used when you select QR scanning. Your phone's system verifies your fingerprint; the app does not receive fingerprint images or templates. When you copy a code, it is placed on the system clipboard and is subject to the operating system's access rules.
+The camera is used when you select QR scanning. Your phone's system verifies your fingerprint; the app does not receive fingerprint images or templates. When you copy a code, setup key or full QR setup data, Android places it on the system clipboard. The app marks the copy as sensitive and tries to clear it after one minute if it is still the current copy. Android may restrict clipboard access in the background. The app retries when it regains focus if the process is still running.
 
 Backups and NFC transfer
 

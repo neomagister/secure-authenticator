@@ -5,18 +5,13 @@ The application is distributed under Apache License 2.0. The resolved release de
 
   org.jetbrains.kotlin:kotlin-stdlib:2.2.10 — Apache License 2.0
   org.jetbrains:annotations:13.0 — Apache License 2.0
-  org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.21 — Apache License 2.0
-  org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.21 — Apache License 2.0
   org.jetbrains.kotlin:kotlin-stdlib-common:2.2.10 — Apache License 2.0
-  com.yubico.yubikit:android:3.3.0 — Apache License 2.0
+  com.yubico.yubikit:android:3.4.0 — Apache License 2.0
   org.slf4j:slf4j-api:2.0.20 — MIT License
   org.jspecify:jspecify:1.0.1 — Apache License 2.0
-  com.yubico.yubikit:core:3.3.0 — Apache License 2.0
-  com.yubico.yubikit:fido:3.3.0 — Apache License 2.0
-  com.squareup.moshi:moshi:1.15.2 — Apache License 2.0
-  com.squareup.okio:okio:3.7.0 — Apache License 2.0
-  com.squareup.okio:okio-jvm:3.7.0 — Apache License 2.0
-  com.yubico.yubikit:yubiotp:3.3.0 — Apache License 2.0
+  com.yubico.yubikit:core:3.4.0 — Apache License 2.0
+  com.yubico.yubikit:fido:3.4.0 — Apache License 2.0
+  com.yubico.yubikit:yubiotp:3.4.0 — Apache License 2.0
   androidx.core:core:1.15.0 — Apache License 2.0
   androidx.annotation:annotation:1.8.1 — Apache License 2.0
   androidx.annotation:annotation-jvm:1.8.1 — Apache License 2.0
@@ -33,6 +28,7 @@ The application is distributed under Apache License 2.0. The resolved release de
   org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.4 — Apache License 2.0
   org.jetbrains.kotlinx:kotlinx-coroutines-core:1.6.4 — Apache License 2.0
   org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.6.4 — Apache License 2.0
+  org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.6.4 — Apache License 2.0
   androidx.profileinstaller:profileinstaller:1.3.0 — Apache License 2.0
   androidx.startup:startup-runtime:1.1.1 — Apache License 2.0
   androidx.tracing:tracing:1.2.0 — Apache License 2.0

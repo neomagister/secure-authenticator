@@ -10,9 +10,11 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import org.json.JSONArray;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.Map;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -23,21 +25,30 @@ import javax.crypto.spec.SecretKeySpec;
 
 final class Vault {
     static final class InvalidPasswordException extends Exception { }
-    private static final String ALIAS = "authenticator_vault_v1";
-    private static final String BIO_ALIAS = "authenticator_biometric_v1";
+    private final String alias, biometricAlias;
     private final SharedPreferences prefs;
     private byte[] passwordKey;
-    Vault(Context context) { prefs = context.getSharedPreferences("vault", Context.MODE_PRIVATE); }
+    private boolean loaded;
+    private String loadedData;
+
+    Vault(Context context) {
+        this(context.getSharedPreferences("vault", Context.MODE_PRIVATE), "authenticator");
+    }
+    Vault(SharedPreferences prefs, String namespace) {
+        this.prefs = prefs;
+        alias = namespace + "_vault_v1";
+        biometricAlias = namespace + "_biometric_v1";
+    }
     private SecretKey key(boolean create) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
-        if (!store.containsAlias(ALIAS)) {
+        if (!store.containsAlias(alias)) {
             if (!create) throw new IllegalStateException("Brak klucza szyfrującego");
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build());
             generator.generateKey();
         }
-        return (SecretKey) store.getKey(ALIAS, null);
+        return (SecretKey) store.getKey(alias, null);
     }
     private static byte[] encrypt(SecretKey key, byte[] plaintext) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key);
@@ -59,58 +70,117 @@ final class Vault {
     }
     boolean hasPassword() { return prefs.contains("salt"); }
     String credentialType() { return prefs.getString("credential_type", "password"); }
-    boolean isUnlocked() { return !hasPassword() || passwordKey != null; }
-    void lock() { if (passwordKey != null) Arrays.fill(passwordKey, (byte) 0); passwordKey = null; }
+    boolean isUnlocked() {
+        return loaded && hasPassword() == (passwordKey != null)
+            && java.util.Objects.equals(loadedData, prefs.getString("data", null));
+    }
+    private void requireUnlocked() {
+        if (!isUnlocked()) throw new IllegalStateException("Vault locked or changed");
+    }
+    void lock() {
+        loaded = false;
+        loadedData = null;
+        if (passwordKey != null) Arrays.fill(passwordKey, (byte) 0);
+        passwordKey = null;
+    }
     JSONArray load() throws Exception {
+        loaded = false;
         String stored = prefs.getString("data", null);
-        if (stored == null) { if (hasPassword()) throw new IllegalStateException("Brak danych sejfu"); return new JSONArray(); }
-        byte[] data = decrypt(key(false), decode(stored));
-        if (hasPassword()) {
-            if (passwordKey == null) throw new IllegalStateException("Sejf jest zablokowany");
-            try { data = decrypt(new SecretKeySpec(passwordKey, "AES"), data); }
-            catch (javax.crypto.BadPaddingException e) { throw new InvalidPasswordException(); }
+        JSONArray result;
+        if (stored == null) {
+            if (hasPassword()) throw new IllegalStateException("Brak danych sejfu");
+            result = new JSONArray();
+        } else {
+            if (hasPassword() && passwordKey == null) throw new IllegalStateException("Sejf jest zablokowany");
+            byte[] data = decrypt(key(false), decode(stored));
+            try {
+                if (hasPassword()) {
+                    try { data = decrypt(new SecretKeySpec(passwordKey, "AES"), data); }
+                    catch (javax.crypto.BadPaddingException e) { throw new InvalidPasswordException(); }
+                }
+                result = new JSONArray(new String(data, StandardCharsets.UTF_8));
+            } finally { Arrays.fill(data, (byte) 0); }
         }
-        return new JSONArray(new String(data, java.nio.charset.StandardCharsets.UTF_8));
+        loadedData = stored;
+        loaded = true;
+        return result;
+    }
+
+    private String encryptAccounts(JSONArray accounts, byte[] credentialKey) throws Exception {
+        SecretKey deviceKey = key(loadedData == null);
+        byte[] plain = accounts.toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            byte[] data = credentialKey == null ? plain : encrypt(new SecretKeySpec(credentialKey, "AES"), plain);
+            return encode(encrypt(deviceKey, data));
+        } finally { Arrays.fill(plain, (byte) 0); }
+    }
+
+    private void commitAccounts(SharedPreferences.Editor editor, String data) {
+        commit(editor.putString("data", data));
+        loadedData = data;
+    }
+    private void commit(SharedPreferences.Editor editor) {
+        requireUnlocked();
+        Map<String, ?> before = prefs.getAll();
+        if (editor.commit()) return;
+
+        // Android updates the in-process preferences before it knows whether the disk write succeeded.
+        // Roll back our string entries and the legacy integer slot before allowing another operation.
+        SharedPreferences.Editor restore = prefs.edit();
+        for (String key : prefs.getAll().keySet()) if (!before.containsKey(key)) restore.remove(key);
+        for (Map.Entry<String, ?> entry : before.entrySet()) {
+            Object value = entry.getValue();
+            if (value instanceof String) restore.putString(entry.getKey(), (String) value);
+            if (value instanceof Integer) restore.putInt(entry.getKey(), (int) value);
+        }
+        if (!restore.commit()) throw new IllegalStateException("Vault storage unavailable");
+        throw new IllegalStateException("Vault change was not saved");
     }
     void save(JSONArray accounts) throws Exception {
-        byte[] data = accounts.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        if (hasPassword()) {
-            if (passwordKey == null) throw new IllegalStateException("Sejf jest zablokowany");
-            data = encrypt(new SecretKeySpec(passwordKey, "AES"), data);
-        }
-        if (!prefs.edit().putString("data", encode(encrypt(key(true), data))).commit()) throw new IllegalStateException("Nie udało się zapisać danych");
+        requireUnlocked();
+        commitAccounts(prefs.edit(), encryptAccounts(accounts, passwordKey));
+    }
+
+    private SharedPreferences.Editor removeLinkedKeys() {
+        return prefs.edit().remove("biometric").remove("yubi_challenge").remove("yubi_wrap")
+            .remove("yubi_slot").remove("fido_salt").remove("fido_keys").remove("hmac_keys");
     }
     void setPassword(char[] password, JSONArray accounts, String type) throws Exception {
+        requireUnlocked();
         if (!"password".equals(type) && !"pin".equals(type) && !"pattern".equals(type)) throw new IllegalArgumentException("Unknown credential type");
         byte[] salt = new byte[16]; new SecureRandom().nextBytes(salt);
         byte[] candidate = derive(password, salt);
         try {
-            byte[] inner = encrypt(new SecretKeySpec(candidate, "AES"), accounts.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            String data = encode(encrypt(key(true), inner));
-            if (!prefs.edit().putString("data", data).putString("salt", encode(salt)).putString("credential_type", type).remove("biometric").remove("yubi_challenge").remove("yubi_wrap").remove("yubi_slot").remove("fido_salt").remove("fido_keys").remove("hmac_keys").commit()) throw new IllegalStateException("Nie udało się zapisać danych");
-            lock(); passwordKey = candidate; candidate = null;
+            String data = encryptAccounts(accounts, candidate);
+            commitAccounts(removeLinkedKeys().putString("salt", encode(salt)).putString("credential_type", type), data);
+            if (passwordKey != null) Arrays.fill(passwordKey, (byte) 0);
+            passwordKey = candidate;
+            candidate = null;
             try { deleteBiometricKey(); } catch (Exception ignored) { }
         } finally { if (candidate != null) Arrays.fill(candidate, (byte) 0); }
     }
     void disablePassword(JSONArray accounts) throws Exception {
+        requireUnlocked();
         if (passwordKey == null) throw new IllegalStateException("Sejf jest zablokowany");
-        String data = encode(encrypt(key(true), accounts.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-        if (!prefs.edit().putString("data", data).remove("salt").remove("credential_type").remove("biometric").remove("yubi_challenge").remove("yubi_wrap").remove("yubi_slot").remove("fido_salt").remove("fido_keys").remove("hmac_keys").commit()) throw new IllegalStateException("Nie udało się zapisać danych");
-        lock(); try { deleteBiometricKey(); } catch (Exception ignored) { }
+        String data = encryptAccounts(accounts, null);
+        commitAccounts(removeLinkedKeys().remove("salt").remove("credential_type"), data);
+        Arrays.fill(passwordKey, (byte) 0);
+        passwordKey = null;
+        try { deleteBiometricKey(); } catch (Exception ignored) { }
     }
     void verifyPassword(char[] password) throws Exception {
+        requireUnlocked();
         byte[] candidate = derive(password, decode(prefs.getString("salt", "")));
         try {
-            byte[] outer = decrypt(key(false), decode(prefs.getString("data", "")));
-            try { decrypt(new SecretKeySpec(candidate, "AES"), outer); }
-            catch (javax.crypto.BadPaddingException e) { throw new InvalidPasswordException(); }
+            if (!java.security.MessageDigest.isEqual(passwordKey, candidate)) throw new InvalidPasswordException();
         } finally { Arrays.fill(candidate, (byte) 0); }
     }
     JSONArray unlock(char[] password) throws Exception {
         byte[] candidate = derive(password, decode(prefs.getString("salt", "")));
         try { return unlockWithKey(candidate); } finally { Arrays.fill(candidate, (byte) 0); }
     }
-    JSONArray unlockWithKey(byte[] candidate) throws Exception {
+    private JSONArray unlockWithKey(byte[] candidate) throws Exception {
+        if (!hasPassword()) throw new IllegalStateException("No credential configured");
         lock(); passwordKey = candidate.clone();
         try { return load(); } catch (Exception e) { lock(); throw e; }
     }
@@ -129,6 +199,7 @@ final class Vault {
         digest.update(salt); return new SecretKeySpec(digest.digest(response), "AES");
     }
     void registerYubiKey(byte[] credential, byte[] salt, byte[] response, String name) throws Exception {
+        requireUnlocked();
         if (passwordKey == null || credential.length == 0) throw new IllegalStateException("Sejf jest zablokowany lub brak poświadczenia");
         JSONArray keys = fidoKeys();
         if (keys.length() > 0 && !java.security.MessageDigest.isEqual(fidoSalt(), salt)) throw new IllegalArgumentException("Nieprawidłowa konfiguracja PRF");
@@ -136,8 +207,8 @@ final class Vault {
         byte[] wrapped = encrypt(fidoWrappingKey(salt, response), passwordKey);
         org.json.JSONObject entry = new org.json.JSONObject(); entry.put("id", encode(credential)); entry.put("wrap", encode(wrapped)); entry.put("name", name);
         keys.put(entry);
-        if (!prefs.edit().putString("fido_keys", keys.toString()).putString("fido_salt", encode(salt))
-            .remove("yubi_challenge").remove("yubi_wrap").remove("yubi_slot").commit()) throw new IllegalStateException("Nie udało się zapisać klucza");
+        commit(prefs.edit().putString("fido_keys", keys.toString()).putString("fido_salt", encode(salt))
+            .remove("yubi_challenge").remove("yubi_wrap").remove("yubi_slot"));
     }
     JSONArray unlockYubiKey(byte[] credential, byte[] response) throws Exception {
         JSONArray keys = fidoKeys();
@@ -151,10 +222,11 @@ final class Vault {
         throw new IllegalArgumentException("Nieznany klucz");
     }
     void removeYubiKey(int index) throws Exception {
+        requireUnlocked();
         JSONArray keys = fidoKeys(); if (index < 0 || index >= keys.length()) throw new IllegalArgumentException("Nieznany klucz");
         keys.remove(index); SharedPreferences.Editor editor = prefs.edit().putString("fido_keys", keys.toString());
         if (keys.length() == 0) editor.remove("fido_salt");
-        if (!editor.commit()) throw new IllegalStateException("Nie udało się zapisać ustawienia");
+        commit(editor);
     }
     JSONArray hmacKeys() throws Exception { return new JSONArray(prefs.getString("hmac_keys", "[]")); }
     boolean hasHmacKey() { try { return hmacKeys().length() > 0; } catch (Exception e) { return false; } }
@@ -168,11 +240,12 @@ final class Vault {
         digest.update(challenge); return new SecretKeySpec(digest.digest(response), "AES");
     }
     void registerHmacKey(byte[] challenge, byte[] response, int slot, String name) throws Exception {
+        requireUnlocked();
         if (passwordKey == null || (slot != 1 && slot != 2)) throw new IllegalStateException("Sejf jest zablokowany lub nieprawidłowy slot");
         JSONArray keys = hmacKeys(); org.json.JSONObject entry = new org.json.JSONObject();
         entry.put("challenge", encode(challenge)); entry.put("slot", slot); entry.put("name", name);
         entry.put("wrap", encode(encrypt(hmacWrappingKey(challenge, response), passwordKey))); keys.put(entry);
-        if (!prefs.edit().putString("hmac_keys", keys.toString()).commit()) throw new IllegalStateException("Nie udało się zapisać klucza");
+        commit(prefs.edit().putString("hmac_keys", keys.toString()));
     }
     JSONArray unlockHmacKey(int index, byte[] response) throws Exception {
         org.json.JSONObject entry = hmacKeys().getJSONObject(index); byte[] challenge = decode(entry.getString("challenge"));
@@ -180,39 +253,44 @@ final class Vault {
         try { return unlockWithKey(candidate); } finally { Arrays.fill(candidate, (byte) 0); }
     }
     void removeHmacKey(int index) throws Exception {
+        requireUnlocked();
         JSONArray keys = hmacKeys(); if (index < 0 || index >= keys.length()) throw new IllegalArgumentException("Nieznany klucz");
-        keys.remove(index); if (!prefs.edit().putString("hmac_keys", keys.toString()).commit()) throw new IllegalStateException("Nie udało się zapisać ustawienia");
+        keys.remove(index);
+        commit(prefs.edit().putString("hmac_keys", keys.toString()));
     }
     boolean hasBiometric() { return prefs.contains("biometric"); }
     Cipher biometricEncryptCipher() throws Exception {
+        requireUnlocked();
         if (passwordKey == null) throw new IllegalStateException("Sejf jest zablokowany");
         deleteBiometricKey();
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(BIO_ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        generator.init(new KeyGenParameterSpec.Builder(biometricAlias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setUserAuthenticationRequired(true).setInvalidatedByBiometricEnrollment(true).build());
         generator.generateKey();
         KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, (SecretKey) store.getKey(BIO_ALIAS, null)); return cipher;
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, (SecretKey) store.getKey(biometricAlias, null)); return cipher;
     }
     void saveBiometric(Cipher cipher) throws Exception {
+        requireUnlocked();
         if (passwordKey == null) throw new IllegalStateException("Sejf jest zablokowany");
         byte[] iv = cipher.getIV(), enc = cipher.doFinal(passwordKey), blob = new byte[iv.length + enc.length];
         System.arraycopy(iv, 0, blob, 0, iv.length); System.arraycopy(enc, 0, blob, iv.length, enc.length);
-        if (!prefs.edit().putString("biometric", encode(blob)).commit()) throw new IllegalStateException("Nie udało się zapisać ustawienia");
+        commit(prefs.edit().putString("biometric", encode(blob)));
     }
     Cipher biometricDecryptCipher() throws Exception {
         byte[] blob = decode(prefs.getString("biometric", ""));
         if (blob.length < 29) throw new IllegalStateException("Brak danych biometrycznych");
         KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, (SecretKey) store.getKey(BIO_ALIAS, null), new GCMParameterSpec(128, Arrays.copyOfRange(blob, 0, 12))); return cipher;
+        cipher.init(Cipher.DECRYPT_MODE, (SecretKey) store.getKey(biometricAlias, null), new GCMParameterSpec(128, Arrays.copyOfRange(blob, 0, 12))); return cipher;
     }
     JSONArray unlockBiometric(Cipher cipher) throws Exception {
         byte[] blob = decode(prefs.getString("biometric", "")); byte[] candidate = cipher.doFinal(blob, 12, blob.length - 12);
         try { return unlockWithKey(candidate); } finally { Arrays.fill(candidate, (byte) 0); }
     }
     void verifyBiometric(Cipher cipher) throws Exception {
+        requireUnlocked();
         if (passwordKey == null) throw new IllegalStateException("Sejf jest zablokowany");
         byte[] blob = decode(prefs.getString("biometric", ""));
         byte[] candidate = cipher.doFinal(blob, 12, blob.length - 12);
@@ -221,8 +299,9 @@ final class Vault {
         } finally { Arrays.fill(candidate, (byte) 0); }
     }
     void disableBiometric() throws Exception {
-        if (!prefs.edit().remove("biometric").commit()) throw new IllegalStateException("Nie udało się zapisać ustawienia");
+        requireUnlocked();
+        commit(prefs.edit().remove("biometric"));
         deleteBiometricKey();
     }
-    private void deleteBiometricKey() throws Exception { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); if (store.containsAlias(BIO_ALIAS)) store.deleteEntry(BIO_ALIAS); }
+    private void deleteBiometricKey() throws Exception { KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); if (store.containsAlias(biometricAlias)) store.deleteEntry(biometricAlias); }
 }

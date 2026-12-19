@@ -36,21 +36,43 @@ final class BackupFlow {
     private final Host host;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Uri pending;
+    private int pickerRequest;
     private boolean pendingExport;
     private AlertDialog prompt, progress;
     private volatile int generation;
     BackupFlow(Activity activity, Host host) { this.activity = activity; this.host = host; }
     void choose(boolean export) {
+        if (!host.canOperate() || pickerRequest != 0) return;
         Intent intent = new Intent(export ? Intent.ACTION_CREATE_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType(export ? "application/octet-stream" : "*/*");
         if (export) intent.putExtra(Intent.EXTRA_TITLE, "Secure-Authenticator-" + new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date()) + ".sauth");
-        try { activity.startActivityForResult(intent, export ? REQUEST_EXPORT : REQUEST_IMPORT); }
-        catch (ActivityNotFoundException e) { message(R.string.backup_file_picker_unavailable); }
+        pickerRequest = export ? REQUEST_EXPORT : REQUEST_IMPORT;
+        try { activity.startActivityForResult(intent, pickerRequest); }
+        catch (ActivityNotFoundException | SecurityException e) {
+            pickerRequest = 0;
+            message(R.string.backup_file_picker_unavailable);
+        }
+    }
+    static boolean isDocument(Uri uri) {
+        return uri != null && "content".equals(uri.getScheme()) && uri.getAuthority() != null
+            && !uri.getAuthority().trim().isEmpty();
     }
     boolean onResult(int request, int result, Intent data) {
         if (request != REQUEST_EXPORT && request != REQUEST_IMPORT) return false;
-        if (result == Activity.RESULT_OK && data != null && data.getData() != null) { pending = data.getData(); pendingExport = request == REQUEST_EXPORT; resume(); }
+        if (pickerRequest != request) return true;
+        pickerRequest = 0;
+        if (result != Activity.RESULT_OK) return true;
+        Uri uri = data == null ? null : data.getData();
+        if (!isDocument(uri)) { message(R.string.backup_invalid_document); return true; }
+        pending = uri;
+        pendingExport = request == REQUEST_EXPORT;
+        resume();
         return true;
+    }
+    void cancel() {
+        pickerRequest = 0;
+        pending = null;
+        pause();
     }
     void resume() {
         if (pending == null || !host.canOperate() || activity.isFinishing()) return;
@@ -74,8 +96,10 @@ final class BackupFlow {
         current.setOnShowListener(d -> current.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             if (export && !PasswordPolicy.valid(password.getText())) { AppDialog.fieldError(password,activity.getString(R.string.backup_password_invalid)); return; }
             if (password.length() == 0) { AppDialog.fieldError(password,activity.getString(R.string.backup_password_required)); return; }
-            if (repeat != null && !password.getText().toString().contentEquals(repeat.getText())) { AppDialog.fieldError(repeat,activity.getString(R.string.credential_no_match)); return; }
-            char[] secret=password.getText().toString().toCharArray(); current.dismiss();
+            if (current != prompt || !current.isShowing()) return;
+            if (repeat != null && !android.text.TextUtils.equals(password.getText(), repeat.getText())) { AppDialog.fieldError(repeat,activity.getString(R.string.credential_no_match)); return; }
+            char[] secret = CredentialInput.read(password);
+            current.dismiss();
             if (!host.canOperate()) { Arrays.fill(secret,'\0'); return; }
             if (export) export(uri,secret); else importFile(uri,secret);
         }));
@@ -100,16 +124,18 @@ final class BackupFlow {
         new Thread(() -> {
             byte[] encrypted = null; boolean success = false;
             try {
-                encrypted=EncryptedBackup.encrypt(data,secret);
+                try { encrypted=EncryptedBackup.encrypt(data,secret); }
+                finally { Arrays.fill(secret,'\0'); Arrays.fill(data,(byte)0); }
                 if (generation == request) {
                     try (OutputStream out=activity.getContentResolver().openOutputStream(uri,"wt")) {
+                        if (generation != request) return;
                         if (out == null) throw new java.io.IOException();
                         out.write(encrypted); out.flush();
                     }
                     success=true;
                 }
             } catch (Exception ignored) { }
-            finally { Arrays.fill(secret,'\0'); Arrays.fill(data,(byte)0); if(encrypted!=null) Arrays.fill(encrypted,(byte)0); }
+            finally { if(encrypted!=null) Arrays.fill(encrypted,(byte)0); }
             final boolean completed=success;
             main.post(() -> { if (generation != request) return; dismissProgress(); message(completed ? R.string.backup_export_success : R.string.backup_export_failed); });
         },"backup-export").start();
@@ -122,9 +148,14 @@ final class BackupFlow {
                 try (InputStream in=activity.getContentResolver().openInputStream(uri)) {
                     if (in == null) throw new java.io.IOException();
                     ByteArrayOutputStream out=new ByteArrayOutputStream(); byte[] buffer=new byte[8192]; int count;
-                    while ((count=in.read(buffer))!=-1) { if (out.size()+count>EncryptedBackup.MAX_FILE_BYTES) throw new java.io.IOException(); out.write(buffer,0,count); }
+                    while ((count=in.read(buffer))!=-1) {
+                        if (generation != request) return;
+                        if (count == 0 || out.size()+count>EncryptedBackup.MAX_FILE_BYTES) throw new java.io.IOException();
+                        out.write(buffer,0,count);
+                    }
                     encrypted=out.toByteArray();
                 }
+                if (generation != request) return;
                 plain=EncryptedBackup.decrypt(encrypted,secret);
                 final byte[] result=plain; plain=null;
                 main.post(() -> {

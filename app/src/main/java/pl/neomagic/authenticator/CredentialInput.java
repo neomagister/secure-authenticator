@@ -35,6 +35,15 @@ final class CredentialInput extends LinearLayout {
         if(pattern!=null) pattern.setOnChange(()->error.setVisibility(GONE));
         if(textInput!=null) textInput.addTextChangedListener(new TextWatcher() { public void beforeTextChanged(CharSequence s,int st,int c,int a) {} public void onTextChanged(CharSequence s,int st,int before,int count) { error.setVisibility(GONE); } public void afterTextChanged(Editable e) {} });
     }
-    char[] value() { return pattern != null ? pattern.value() : textInput.getText().toString().toCharArray(); }
+    static char[] read(EditText input) {
+        char[] result = new char[input.length()];
+        input.getText().getChars(0, result.length, result, 0);
+        return result;
+    }
+    char[] value() { return pattern != null ? pattern.value() : read(textInput); }
+    void clear() {
+        if (pattern != null) pattern.clear();
+        else textInput.getText().clear();
+    }
     void setError(String message) { error.setText(message); error.setVisibility(VISIBLE); error.announceForAccessibility(message); }
 }

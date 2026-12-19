@@ -40,15 +40,19 @@ The debug APK is created at `app/build/outputs/apk/debug/app-debug.apk`. To run 
 ./gradlew lintDebug
 ```
 
+Run the JVM tests with `./gradlew testDebugUnitTest`. Run `./gradlew connectedDebugAndroidTest` on a dedicated Android emulator to exercise Android Keystore, storage, lockout, clipboard metadata and import validation. The tests use separate vault preferences and key aliases.
+
 For a signed release, `./build-release.sh` uses the private signing stores and password files in the local, Git-ignored `signing/` directory. It creates APK and AAB files under the Git-ignored `dist/` directory. The private keys are not included in the repository; other developers must use their own signing credentials.
 
 ## Privacy and limitations
 
 The app does not request internet access. Camera access is used to scan QR codes. The scanner uses the open-source ZXing and ZXing Android Embedded libraries; the `com.google.zxing` package name does not mean the app depends on Google Play services.
 
+Android 12 and newer can hide non-system overlays over the app. Older Android versions filter touches through obscuring windows. When you copy a code, setup key or full QR setup data, Android places it on the system clipboard. The app marks the copy as sensitive and tries to clear it after one minute if it is still the current copy. Android may restrict clipboard access in the background. The app retries when it regains focus if the process is still running. Avoid copying setup keys to untrusted devices or clipboard managers. A setup key can be used to generate future codes.
+
 Set one access method under **Access protection**: a password, PIN or pattern. A PIN contains 6–14 digits; a pattern connects at least four distinct points. PINs and patterns may be easier to guess than a strong password. New passwords require at least eight characters, including a lowercase letter, an uppercase letter, a digit and a special character. The strength indicator is only a guide and does not guarantee password strength.
 
-Once access protection is configured, account data is additionally encrypted with a key derived from the chosen credential using PBKDF2-HMAC-SHA256. The app locks after inactivity, including in the background: five minutes by default, configurable to 1, 5, 10 or 15 minutes. Biometrics can be enabled after setting any access method. When enabled, biometric confirmation is required to open security settings and disable biometrics, but is not repeated for every setting. Without biometrics, important changes require the chosen credential. Changing the access method disables configured biometrics and removes security-key links. Changing the phone's biometric enrollment may invalidate the biometric key and prevent access to security settings; the chosen credential can still unlock the app.
+Once access protection is configured, account data is additionally encrypted with a key derived from the chosen credential using PBKDF2-HMAC-SHA256. The app locks after inactivity, including in the background: five minutes by default, configurable to 1, 5, 10 or 15 minutes. Biometrics can be enabled after setting any access method. When enabled, biometric confirmation is required to open security settings and disable biometrics, but is not repeated for every setting. The security settings close when the activity stops. Without biometrics, sensitive changes including the auto-lock timeout require the chosen credential. Changing the access method disables configured biometrics and removes security-key links. Changing the phone's biometric enrollment may invalidate the biometric key and prevent access to security settings; the chosen credential can still unlock the app.
 
 When Android reports too many failed fingerprint scans, the app blocks biometric login until a successful login with the chosen credential or a security key. After three incorrect password, PIN or pattern attempts, all login methods are blocked for five minutes; three further attempts become available afterwards. Lockouts persist across app restarts, and a device restart starts the timed lockout again. Android controls the number of fingerprint attempts and may additionally require the phone's PIN, password or pattern.
 
@@ -60,7 +64,7 @@ The app does not support automatic synchronization or Google Authenticator's tra
 
 Choose export or import under **☰ → Encrypted account backup**. For export, select a file and set a separate backup password with at least eight characters, a lowercase and uppercase letter, a digit and a special character. For import, select the file and enter the same password. The backup password is independent of the app password, PIN or pattern and is not stored by the app. Without it, the backup cannot be read.
 
-The `.sauth` file contains all accounts in an encrypted format using a random salt and nonce, PBKDF2-HMAC-SHA256 (600,000 iterations) and AES-256-GCM. Import validates integrity and data before saving, retains existing accounts and skips duplicates based on service, name, type and key. Backups exclude the app credential, biometric data and security-key configuration. The maximum unencrypted account list is 1 MiB. A cancelled or failed write may leave an incomplete file.
+The `.sauth` file contains all accounts in an encrypted format using a random salt and nonce, PBKDF2-HMAC-SHA256 (600,000 iterations) and AES-256-GCM. Import validates integrity and data before saving, retains existing accounts and skips duplicates based on service, name, type and key. Backups exclude the app credential, biometric data and security-key configuration. The maximum unencrypted account list is 1 MiB. Backups and imports support up to 1,000 accounts. New QR and manual entries accept up to 256 characters per label and 4,096 per setup key. If the vault locks during file selection, start the operation again. A cancelled or failed write may leave an incomplete file.
 
 HOTP counters in imported copies do not synchronize across devices. Keep the backup and its password safe, and retain your services' recovery codes.
 
@@ -71,7 +75,7 @@ HOTP counters in imported copies do not synchronize across devices. Keep the bac
 3. Bring the backs of the phones together and keep them together. Compare the eight-digit codes on both screens. Only if they match, tap **Codes match** on both phones. If they differ or the connection is interrupted, cancel and start again.
 4. Wait for completion. The transfer copies accounts and does not remove them from the source phone. Accounts with the same service, name, type and key are skipped on repeated import, including when their HOTP counters differ. If matching accounts have conflicting algorithm, digit or period settings, the import is rejected.
 
-The connection uses ephemeral ECDH P-256 keys, a comparison code binding both keys and AES-GCM encryption. Compare the codes before approving to avoid connecting to the wrong device. Receiving is active only while the transfer screen is open and stops when cancelled, when the app goes to the background or when the vault locks. The maximum encrypted payload is 64 KiB.
+The connection uses ephemeral ECDH P-256 keys, a comparison code binding both keys and AES-GCM encryption. Compare the codes before approving to avoid connecting to the wrong device. Receiving is active only while the transfer screen is open and stops when cancelled, when the app goes to the background or when the vault locks. Each approval covers one transfer. Compare and confirm within two minutes. The maximum encrypted payload is 64 KiB.
 
 HOTP counters do not synchronize between phones after transfer. Alternating between copies can put them out of sync with the service. Keep separate recovery codes; transfer does not replace them.
 

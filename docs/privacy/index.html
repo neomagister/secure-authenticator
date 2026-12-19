@@ -173,7 +173,7 @@
 Authenticator</h1>
 <p>Publisher: Robert Adrianowski (neomagic)<br />
 Contact: neomagister@protonmail.com<br />
-Last updated: 13 December 2026</p>
+Last updated: 19 December 2026</p>
 <h2 id="data-in-the-app">Data in the app</h2>
 <p>The app stores service and account names, optional email addresses,
 setup keys, code parameters and security settings on your device.
@@ -185,8 +185,7 @@ analytics functionality.</p>
 clipboard</h2>
 <p>The camera is used when you select QR scanning. Your phone’s system
 verifies your fingerprint; the app does not receive fingerprint images
-or templates. When you copy a code, it is placed on the system clipboard
-and is subject to the operating system’s access rules.</p>
+or templates. When you copy a code, setup key or full QR setup data, Android places it on the system clipboard. The app marks the copy as sensitive and tries to clear it after one minute if it is still the current copy. Android may restrict clipboard access in the background. The app retries when it regains focus if the process is still running.</p>
 <h2 id="backups-and-nfc-transfer">Backups and NFC transfer</h2>
 <p>You can export an encrypted backup to a location you choose or import
 a backup. Your chosen file provider, such as a cloud service, may

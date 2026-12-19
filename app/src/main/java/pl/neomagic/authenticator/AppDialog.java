@@ -58,9 +58,19 @@ final class AppDialog extends AlertDialog {
             getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
             getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND | WindowManager.LayoutParams.FLAG_SECURE);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            secureWindow(getWindow());
             WindowManager.LayoutParams a = getWindow().getAttributes(); a.dimAmount = .72f; getWindow().setAttributes(a);
         }
+    }
+    static void secureWindow(android.view.Window window) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        window.getDecorView().setFilterTouchesWhenObscured(true);
+        if (android.os.Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true);
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) SensitiveClipboard.clearIfExpired(context);
     }
     private static boolean hasVisibleEditor(View view) {
         if (view.getVisibility() != View.VISIBLE) return false;
@@ -94,11 +104,14 @@ final class AppDialog extends AlertDialog {
         if (context instanceof Activity) ((Activity) context).onUserInteraction();
     }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if ((event.getFlags() & MotionEvent.FLAG_WINDOW_IS_OBSCURED) != 0) return true;
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) recordInteraction();
+        if (!isShowing()) return true;
         return super.dispatchTouchEvent(event);
     }
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getAction() == KeyEvent.ACTION_DOWN) recordInteraction();
+        if (!isShowing()) return true;
         return super.dispatchKeyEvent(event);
     }
     static void dismissAll(Activity activity) {
@@ -140,7 +153,7 @@ final class AppDialog extends AlertDialog {
         Button b = button(label, type == BUTTON_POSITIVE);
         if (type == BUTTON_POSITIVE) positive = b; else if (type == BUTTON_NEGATIVE) negative = b; else neutral = b;
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(48)); p.setMargins(0, dp(8), 0, 0); buttons.addView(b, p);
-        b.setOnClickListener(v -> { if (action != null) action.onClick(this, type); dismiss(); });
+        b.setOnClickListener(v -> { if (!isShowing()) return; if (action != null) action.onClick(this, type); dismiss(); });
     }
     private void addCustom(View view) {
         if (view == null) return;
@@ -150,10 +163,13 @@ final class AppDialog extends AlertDialog {
     private void styleInputs(View view) {
         if (view instanceof EditText) {
             EditText e = (EditText) view; e.setTextColor(TEXT); e.setHintTextColor(color(0xFF91A7B5)); e.setTextSize(15);
+            e.setSaveEnabled(false);
+            e.setFilterTouchesWhenObscured(true);
+            e.setImeOptions(e.getImeOptions() | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
             e.setBackground(shape(color(0xFF111B22), 14, color(0xFF506774))); e.setPadding(dp(14), dp(13), dp(14), dp(13)); e.setMinHeight(dp(52));
             e.addTextChangedListener(new android.text.TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
-                @Override public void onTextChanged(CharSequence text, int start, int before, int count) { recordInteraction(); }
+                @Override public void onTextChanged(CharSequence text, int start, int before, int count) { if (isShowing()) recordInteraction(); }
                 @Override public void afterTextChanged(android.text.Editable text) { }
             });
             if (e.getLayoutParams() instanceof ViewGroup.MarginLayoutParams) {
@@ -207,7 +223,7 @@ final class AppDialog extends AlertDialog {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1); lp.setMargins(icons != null ? dp(13) : 0, 0, dp(10), 0); row.addView(label, lp);
             row.addView(text("›", 24, ACCENT));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.setMargins(0, dp(compact ? 6 : 8), 0, 0); body.addView(row, p);
-            row.setOnClickListener(v -> { if (!keepOpen) dismiss(); listener.onClick(this, index); });
+            row.setOnClickListener(v -> { if (!isShowing()) return; if (!keepOpen) dismiss(); listener.onClick(this, index); });
         }
     }
     private void addSingleChoiceItems(CharSequence[] items, int[] icons, int checked, DialogInterface.OnClickListener listener, boolean keepOpen) {
@@ -223,7 +239,7 @@ final class AppDialog extends AlertDialog {
             }
             group.addView(radio, new android.widget.RadioGroup.LayoutParams(-1, -2));
             if (i == checked) group.check(radio.getId());
-            radio.setOnClickListener(v -> { if (!keepOpen) dismiss(); listener.onClick(this, index); });
+            radio.setOnClickListener(v -> { if (!isShowing()) return; if (!keepOpen) dismiss(); listener.onClick(this, index); });
         }
         addCustom(group);
     }

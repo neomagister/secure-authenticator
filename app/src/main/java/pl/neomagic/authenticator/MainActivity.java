@@ -6,8 +6,6 @@ package pl.neomagic.authenticator;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Canvas;
@@ -27,7 +25,6 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -58,6 +55,7 @@ public class MainActivity extends Activity {
     private boolean resumed;
     private View noticeView;
     private AlertDialog unlockDialog;
+    private CredentialInput unlockInput;
     private boolean biometricInProgress;
     private android.os.CancellationSignal biometricCancellation;
     private int securityGeneration;
@@ -71,7 +69,14 @@ public class MainActivity extends Activity {
     private BackupFlow backupFlow;
     private int importedCount, skippedCount;
     private final java.util.List<CodeRow> rows = new java.util.ArrayList<>();
-    private final Runnable tick = new Runnable() { public void run() { updateCodes(); handler.postDelayed(this, 1000); } };
+    private AppDialog securityDialog;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (!canUseVault()) return;
+            updateCodes();
+            handler.postDelayed(this, 1000);
+        }
+    };
     private static final class CodeRow {
         JSONObject account;
         TextView code, hint;
@@ -85,17 +90,14 @@ public class MainActivity extends Activity {
         setTheme(R.style.AppTheme);
         super.onCreate(state);
         applyAppearance();
-        getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
+        AppDialog.secureWindow(getWindow());
         vault = new Vault(this);
         loginLockout = new LoginLockout(this);
         yubiKeyFlow = new YubiKeyFlow(this);
         hmacKeyFlow = new HmacKeyFlow(this);
         nfcTransfer = new NfcTransferFlow(this, new NfcTransferFlow.Host() {
-            @Override public boolean canReceive() { return resumed && vault.hasPassword() && vault.isUnlocked() && loginLockout.remaining() == 0; }
-            @Override public boolean importAccounts(byte[] data) { return receiveNfcAccounts(data); }
-            @Override public boolean validateOutgoing(String data) {
-                try { return validNfcAccounts(new JSONArray(data)); } catch (Exception e) { return false; }
-            }
+            @Override public boolean canReceive() { return canUseVault() && vault.hasPassword(); }
+            @Override public boolean importAccounts(byte[] data) { return importAccountData(data, true); }
             @Override public void transferFinished(boolean sender) {
                 if (sender) showNotice(getString(R.string.nfc_transfer_sent));
                 else { renderAccounts(); new AppDialog.Builder(MainActivity.this).setTitle(getString(R.string.nfc_transfer_received_title))
@@ -103,8 +105,11 @@ public class MainActivity extends Activity {
             }
         });
         backupFlow = new BackupFlow(this, new BackupFlow.Host() {
-            @Override public boolean canOperate() { return resumed && vault.isUnlocked() && !failed && loginLockout.remaining() == 0; }
-            @Override public byte[] exportAccounts() { return accounts.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+            @Override public boolean canOperate() { return canUseVault(); }
+            @Override public byte[] exportAccounts() {
+                if (!canUseVault() || accounts.length() > AccountImport.MAX_ACCOUNTS) return null;
+                return accounts.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            }
             @Override public boolean importAccounts(byte[] data) { return importAccountData(data, false); }
             @Override public void importFinished() {
                 renderAccounts(); new AppDialog.Builder(MainActivity.this).setTitle(getString(R.string.backup_import_finished))
@@ -120,20 +125,52 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); resumed = true; handler.removeCallbacks(tick);
+        if (failed) return;
+        if (!vault.isUnlocked() && (list != null || !vault.hasPassword())) {
+            // Another instance changed the stored accounts or access method.
+            recreate();
+            return;
+        }
         lockIfExpired();
-        if (!vault.isUnlocked()) showUnlock(); else { handler.post(tick); handler.post(backupFlow::resume); }
+        if (vault.hasPassword() && loginLockout.remaining() > 0) showLoginLockout();
+        else if (!vault.isUnlocked()) showUnlock();
+        else {
+            handler.post(tick);
+            handler.post(backupFlow::resume);
+            if (pendingQr != null) {
+                String value = pendingQr;
+                pendingQr = null;
+                handleQr(value);
+            }
+        }
         yubiKeyFlow.resume(); hmacKeyFlow.resume();
     }
-    @Override protected void onDestroy() { handler.removeCallbacks(lockoutTicker); backupFlow.pause(); super.onDestroy(); }
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) SensitiveClipboard.clearIfExpired(this);
+    }
+    private boolean canUseVault() {
+        return resumed && !failed && !isFinishing() && !isDestroyed() && vault.isUnlocked()
+            && (lockDeadline == 0 || android.os.SystemClock.elapsedRealtime() < lockDeadline)
+            && loginLockout.remaining() == 0;
+    }
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        closeSession();
+        super.onDestroy();
+    }
     @Override protected void onPause() { resumed = false; backupFlow.pause(); nfcTransfer.stop(); handler.removeCallbacks(tick); yubiKeyFlow.pause(); hmacKeyFlow.pause(); super.onPause(); }
     @Override protected void onStop() {
         super.onStop();
         securityGeneration++;
+        cancelBiometric();
+        if (unlockInput != null) unlockInput.clear();
+        if (securityDialog != null && securityDialog.isShowing()) AppDialog.dismissAll(this);
         yubiKeyFlow.stop(); hmacKeyFlow.stop();
     }
     @Override public void onUserInteraction() {
         super.onUserInteraction();
-        if (vault != null) { lockIfExpired(); resetLockTimer(); }
+        if (resumed && vault != null) { lockIfExpired(); resetLockTimer(); }
     }
     private long lockTimeoutMillis() {
         long seconds = getSharedPreferences("settings", MODE_PRIVATE).getLong("lock_timeout_seconds", DEFAULT_LOCK_SECONDS);
@@ -153,12 +190,17 @@ public class MainActivity extends Activity {
         lockApp();
         if (resumed) showUnlock();
     }
-    private void lockApp() {
-        lockDeadline = 0; securityGeneration++; backupFlow.pause(); nfcTransfer.stop(); handler.removeCallbacks(tick); handler.removeCallbacks(lockTimer);
-        vault.lock(); accounts = new JSONArray(); rows.clear(); list = null;
+    private void closeSession() {
+        lockDeadline = 0; securityGeneration++; backupFlow.cancel(); nfcTransfer.stop(); handler.removeCallbacks(tick); handler.removeCallbacks(lockTimer);
+        vault.lock(); accounts = new JSONArray(); rows.clear(); list = null; reorderController = null; pendingQr = null;
         cancelBiometric(); AppDialog.dismissAll(this);
         yubiKeyFlow.stop(); hmacKeyFlow.stop();
-        if (unlockDialog != null) { unlockDialog.dismiss(); unlockDialog = null; }
+        unlockDialog = null;
+        unlockInput = null;
+        securityDialog = null;
+    }
+    private void lockApp() {
+        closeSession();
         showLockedScreen();
     }
     private void showLockedScreen() {
@@ -169,10 +211,11 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
     private void showUnlock() {
-        if (isFinishing()) return;
+        if (!resumed || isFinishing() || failed || !vault.hasPassword()) return;
         if (loginLockout.remaining() > 0) { showLoginLockout(); return; }
         if (unlockDialog != null) return;
         CredentialInput password = credentialInput(false);
+        unlockInput = password;
         LinearLayout fields = column(); fields.setPadding(0, 0, 0, 0); fields.addView(password);
         if (vault.hasYubiKey() || vault.hasHmacKey()) {
             Button yubi = new Button(this); yubi.setAllCaps(false); yubi.setText(getString(R.string.msg_uzyj_yubikey_usb_nfc)); fields.addView(yubi);
@@ -187,19 +230,21 @@ public class MainActivity extends Activity {
             if (loginLockout.biometricPermanent()) message += "\n\n" + getString(R.string.biometric_permanent_lockout);
             builder.setMessage(message);
         }
-        unlockDialog = builder.create();
-        unlockDialog.setOnShowListener(v -> {
-            unlockDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+        AlertDialog currentDialog = builder.create();
+        unlockDialog = currentDialog;
+        currentDialog.setOnShowListener(v -> {
+            currentDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+                if (!resumed || currentDialog != unlockDialog || !currentDialog.isShowing()) return;
+                if (loginLockout.remaining() > 0) { showLoginLockout(); return; }
                 char[] value = password.value();
                 try { unlocked(vault.unlock(value)); }
                 catch (Vault.InvalidPasswordException e) { passwordFailure(password); }
                 catch (Exception e) { password.setError(getString(R.string.credential_incorrect_or_unavailable)); }
                 finally { java.util.Arrays.fill(value, '\0'); }
             });
-            if (biometricAvailable) unlockDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(button -> { AppDialog.hideKeyboard(button); biometric(false); });
+            if (biometricAvailable) currentDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(button -> { AppDialog.hideKeyboard(button); biometric(false); });
         });
-        unlockDialog.show();
-        AlertDialog currentDialog = unlockDialog;
+        currentDialog.show();
         if (biometricAvailable) {
             handler.post(() -> {
                 if (resumed && unlockDialog == currentDialog && currentDialog.isShowing() && !vault.isUnlocked() && !isFinishing()) biometric(false);
@@ -207,13 +252,22 @@ public class MainActivity extends Activity {
         }
     }
     private void unlocked(JSONArray data) {
+        if (!resumed || isFinishing()) { vault.lock(); return; }
         if (loginLockout.remaining() > 0) { vault.lock(); showLoginLockout(); return; }
-        loginLockout.success(true);
-        accounts = data; if (unlockDialog != null) { unlockDialog.dismiss(); unlockDialog = null; }
-        buildScreen(); resetLockTimer(); handler.removeCallbacks(tick); if (resumed) { handler.post(tick); handler.post(backupFlow::resume); }
-        if (pendingQr != null) { String value = pendingQr; pendingQr = null; handleQr(value); }
+        try { loginLockout.success(true); }
+        catch (IllegalStateException e) { vault.lock(); throw e; }
+        cancelBiometric();
+        accounts = data;
+        if (unlockDialog != null) { unlockDialog.dismiss(); unlockDialog = null; }
+        unlockInput = null;
+        resetLockTimer();
+        buildScreen();
+        handler.removeCallbacks(tick);
+        handler.post(tick);
+        handler.post(backupFlow::resume);
     }
     private void biometric(boolean setup) {
+        if (!resumed || (setup ? !canUseVault() : vault.isUnlocked())) return;
         if (loginLockout.remaining() > 0) { showLoginLockout(); return; }
         if (loginLockout.biometricBlocked()) return;
         if (android.os.Build.VERSION.SDK_INT < 28) { error(getString(R.string.msg_odcisk_palca_wymaga_androida_9_lub_nowszego)); return; }
@@ -232,6 +286,7 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
                     if (!finishBiometric(cancel)) return;
+                    if (!resumed || isFinishing() || (setup ? !canUseVault() : vault.isUnlocked())) return;
                     try {
                         if (setup) { vault.saveBiometric(result.getCryptoObject().getCipher()); loginLockout.success(false); showNotice(getString(R.string.msg_odblokowanie_biometryczne_wlaczone)); }
                         else { JSONArray data = vault.unlockBiometric(result.getCryptoObject().getCipher()); unlocked(data); }
@@ -242,6 +297,7 @@ public class MainActivity extends Activity {
     }
     private void authorizeSensitive(String title, Runnable action) { authorizeSensitive(title, action, null); }
     private void authorizeSensitive(String title, Runnable action, Runnable onCancel) {
+        if (!canUseVault()) return;
         if (!vault.hasBiometric()) { action.run(); return; }
         if (loginLockout.biometricBlocked()) { verifyBiometricFallback(action); return; }
         if (android.os.Build.VERSION.SDK_INT < 28 || biometricInProgress) return;
@@ -263,7 +319,7 @@ public class MainActivity extends Activity {
                 }
                 @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result) {
                     if (!finishBiometric(cancel)) return;
-                    if (request != securityGeneration || !vault.isUnlocked() || !vault.hasBiometric() || isFinishing()) return;
+                    if (request != securityGeneration || !canUseVault() || !vault.hasBiometric()) return;
                     try { vault.verifyBiometric(result.getCryptoObject().getCipher()); loginLockout.success(false); action.run(); }
                     catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_potwierdzic_odcisku_palca_operacja)); }
                 }
@@ -274,7 +330,7 @@ public class MainActivity extends Activity {
         }
     }
     private void handleSensitiveBiometricError(int code, int request, Runnable action, Runnable onCancel) {
-        if (request != securityGeneration || !vault.isUnlocked() || isFinishing()) return;
+        if (request != securityGeneration || !canUseVault()) return;
         if (isBiometricLockout(code)) {
             loginLockout.biometricLockout(code == android.hardware.biometrics.BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT);
             verifyBiometricFallback(action);
@@ -298,6 +354,7 @@ public class MainActivity extends Activity {
         return false;
     }
     private void passwordFailure(CredentialInput input) {
+        input.clear();
         loginLockout.passwordFailure();
         if (loginLockout.remaining() > 0) showLoginLockout();
         else input.setError(getString(R.string.credential_incorrect));
@@ -331,7 +388,7 @@ public class MainActivity extends Activity {
     private void returnToSecuritySettings(Runnable onCancel, int request) {
         if (onCancel == null) return;
         handler.post(() -> {
-            if (request == securityGeneration && vault.isUnlocked() && !isFinishing()) onCancel.run();
+            if (request == securityGeneration && canUseVault()) onCancel.run();
         });
     }
     private boolean finishBiometric(android.os.CancellationSignal signal) {
@@ -387,6 +444,7 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setClipToPadding(true); scroll.setVerticalScrollBarEnabled(false);
         scroll.setVerticalFadingEdgeEnabled(true); scroll.setFadingEdgeLength(dp(18));
         list = column(); list.setPadding(0, dp(8), 0, dp(4)); scroll.addView(list);
+        list.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         reorderController = new AccountReorderController(this, list, scroll, this::reorderAccounts);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         View lowerDivider = new View(this); lowerDivider.setBackground(AppAppearance.sectionDivider(this));
@@ -427,6 +485,10 @@ public class MainActivity extends Activity {
     private void showMenu(View anchor) {
         new AppDialog.Builder(this).setTitle(getString(R.string.msg_menu_aplikacji)).setCompactItems()
             .keepOpenOnItemSelection().setItems(new String[]{getString(R.string.msg_zabezpieczenie_dostepu), getString(R.string.nfc_transfer_title), getString(R.string.backup_title), getString(R.string.support_title), getString(R.string.menu_appearance), getString(R.string.menu_language), getString(R.string.help_title), getString(R.string.msg_o_aplikacji)}, new int[]{R.drawable.ic_security, R.drawable.ic_transfer, R.drawable.ic_backup, R.drawable.ic_support, R.drawable.ic_theme, R.drawable.ic_language, R.drawable.ic_help, R.drawable.ic_info}, (dialog, which) -> {
+                if (which <= 2 && failed) {
+                    error(getString(R.string.msg_nie_udalo_sie_odszyfrowac_zapisanych_danych_dane));
+                    return;
+                }
                 if (which == 0) authorizeSensitive(getString(R.string.msg_zabezpieczenie_dostepu), this::securitySettings);
                 else if (which == 1) nfcTransferMenu();
                 else if (which == 2) backupMenu();
@@ -507,7 +569,7 @@ public class MainActivity extends Activity {
             .keepOpenOnItemSelection().setItems(new String[]{getString(R.string.nfc_transfer_send), getString(R.string.nfc_transfer_receive)}, (d, which) -> {
                 if (which == 0) {
                     if (accounts.length() == 0) { error(getString(R.string.nfc_transfer_no_accounts)); return; }
-                    Runnable start = () -> nfcTransfer.start(true, accounts.toString());
+                    Runnable start = () -> { if (canUseVault()) nfcTransfer.start(true, accounts.toString()); };
                     if (vault.hasBiometric()) authorizeSensitive(getString(R.string.nfc_transfer_send), start);
                     else if (vault.hasPassword()) verifyPassword(start);
                     else start.run();
@@ -519,52 +581,17 @@ public class MainActivity extends Activity {
                 }
             }).setNegativeButton(getString(R.string.msg_anuluj), null).show();
     }
-    private boolean validNfcAccounts(JSONArray incoming) {
-        if (incoming.length() == 0 || incoming.length() > 1000) return false;
-        try {
-            for (int i = 0; i < incoming.length(); i++) {
-                JSONObject item = incoming.getJSONObject(i);
-                java.util.Iterator<String> keys = item.keys();
-                while (keys.hasNext()) if (!NfcTransferProtocol.knownField(keys.next())) return false;
-                for (String field : new String[]{"name", "issuer", "secret", "type", "algorithm"})
-                    if (!(item.opt(field) instanceof String)) return false;
-                for (String field : new String[]{"digits", "period"})
-                    if (!(item.opt(field) instanceof Integer || item.opt(field) instanceof Long)) return false;
-                String name = item.getString("name"), issuer = item.getString("issuer"), secret = item.getString("secret"), type = item.getString("type");
-                if (name.length() > 256 || issuer.length() > 256 || secret.length() > 4096) return false;
-                if ("hotp".equals(type)) {
-                    if (!(item.opt("counter") instanceof Integer || item.opt("counter") instanceof Long)) return false;
-                } else if (item.has("counter")) return false;
-                long digits = item.getLong("digits"), period = item.getLong("period");
-                if (digits < Integer.MIN_VALUE || digits > Integer.MAX_VALUE || period < Integer.MIN_VALUE || period > Integer.MAX_VALUE) return false;
-                account(name, issuer, secret, item.getString("algorithm"), (int) digits, (int) period, type, "hotp".equals(type) ? item.getLong("counter") : 0);
-            }
-            return true;
-        } catch (Exception e) { return false; }
-    }
-    private boolean receiveNfcAccounts(byte[] data) { return importAccountData(data, true); }
     private boolean importAccountData(byte[] data, boolean requireProtection) {
-        if (!resumed || failed || (requireProtection && !vault.hasPassword()) || !vault.isUnlocked() || loginLockout.remaining() > 0) return false;
+        if (!canUseVault() || (requireProtection && !vault.hasPassword())) return false;
         try {
-            java.nio.charset.CharsetDecoder decoder = java.nio.charset.StandardCharsets.UTF_8.newDecoder();
-            String input = decoder.decode(java.nio.ByteBuffer.wrap(data)).toString();
-            JSONArray incoming = new JSONArray(input), updated = new JSONArray(accounts.toString());
-            if (incoming.length() == 0 || (requireProtection && !validNfcAccounts(incoming))) return false;
+            JSONArray incoming = AccountImport.read(data, requireProtection);
+            JSONArray updated = new JSONArray(accounts.toString());
             int added = 0, skipped = 0;
             java.util.HashMap<String, JSONObject> existing = new java.util.HashMap<>();
-            for (int i = 0; i < updated.length(); i++) { JSONObject item = updated.getJSONObject(i); existing.put(nfcAccountIdentity(item), item); }
+            for (int i = 0; i < updated.length(); i++) { JSONObject item = updated.getJSONObject(i); existing.put(accountIdentity(item), item); }
             for (int i = 0; i < incoming.length(); i++) {
-                JSONObject item = incoming.getJSONObject(i);
-                String name = requireProtection ? item.getString("name") : item.optString("name");
-                String issuer = requireProtection ? item.getString("issuer") : item.optString("issuer"), secret = item.getString("secret");
-                if (requireProtection && (name.length() > 256 || issuer.length() > 256 || secret.length() > 4096)) return false;
-                String type = requireProtection ? item.getString("type") : item.optString("type", "totp"); if (!requireProtection && type.isEmpty()) type = "totp";
-                String algorithm = requireProtection ? item.getString("algorithm") : item.optString("algorithm", "SHA1");
-                int digits = requireProtection ? item.getInt("digits") : item.optInt("digits", 6), period = requireProtection ? item.getInt("period") : item.optInt("period", 30);
-                boolean legacyName = !requireProtection && issuer.trim().isEmpty() && !name.trim().isEmpty();
-                JSONObject candidate = account(name, legacyName ? name : issuer, secret, algorithm, digits, period, type, "hotp".equals(type) ? item.getLong("counter") : 0);
-                if (legacyName) candidate.put("issuer", "");
-                String identity = nfcAccountIdentity(candidate);
+                JSONObject candidate = incoming.getJSONObject(i);
+                String identity = accountIdentity(candidate);
                 JSONObject duplicate = existing.get(identity);
                 if (duplicate != null) {
                     if (requireProtection && (!duplicate.optString("algorithm", "SHA1").equals(candidate.getString("algorithm"))
@@ -572,14 +599,18 @@ public class MainActivity extends Activity {
                             || duplicate.optInt("period", 30) != candidate.getInt("period"))) return false;
                     skipped++; continue;
                 }
+                if (updated.length() >= AccountImport.MAX_ACCOUNTS) return false;
                 existing.put(identity, candidate); updated.put(candidate); added++;
             }
-            if (!resumed || failed || (requireProtection && !vault.hasPassword()) || !vault.isUnlocked() || loginLockout.remaining() > 0) return false;
+            if (!canUseVault() || (requireProtection && !vault.hasPassword())) return false;
             vault.save(updated); accounts = updated; importedCount = added; skippedCount = skipped; return true;
         } catch (Exception e) { return false; }
     }
-    private String nfcAccountIdentity(JSONObject account) throws Exception {
-        String secret = android.util.Base64.encodeToString(Otp.decodeBase32(account.getString("secret")), android.util.Base64.NO_WRAP);
+    private String accountIdentity(JSONObject account) throws Exception {
+        byte[] decoded = Otp.decodeBase32(account.getString("secret"));
+        String secret;
+        try { secret = android.util.Base64.encodeToString(decoded, android.util.Base64.NO_WRAP); }
+        finally { java.util.Arrays.fill(decoded, (byte) 0); }
         String type = account.optString("type", "totp"); if (type.isEmpty()) type = "totp";
         return new JSONArray().put(account.optString("issuer")).put(account.optString("name"))
             .put(type).put(secret).toString();
@@ -594,12 +625,17 @@ public class MainActivity extends Activity {
                 AppDialog.dismissAll(this); AppLanguage.save(this, values[which]); AppLanguage.apply(this); buildScreen(); showMenu(null); showLanguageSettings();
             }).setNegativeButton(getString(R.string.msg_anuluj), null).show();
     }
+    private boolean canUseSecurityKey(boolean setup) {
+        if (!resumed || isFinishing() || loginLockout.remaining() > 0 || !vault.hasPassword()) return false;
+        return setup ? canUseVault() : !vault.isUnlocked() && unlockDialog != null && unlockDialog.isShowing();
+    }
     private void startFido(boolean setup) {
+        if (!canUseSecurityKey(setup)) return;
         try {
             java.util.List<byte[]> ids = vault.fidoCredentialIds();
             yubiKeyFlow.start(setup, vault.fidoSalt(), ids, (credential, salt, response) -> {
+                if (!canUseSecurityKey(setup)) return;
                 if (setup) {
-                    if (!vault.isUnlocked()) throw new IllegalStateException("Sejf jest zablokowany");
                     vault.registerYubiKey(credential, salt, response, nextKeyName(vault.fidoKeys(), "FIDO2 "));
                     showNotice(getString(R.string.msg_klucz_dodany_sprawdz_odblokowanie_zachowaj_haslo));
                 } else unlocked(vault.unlockYubiKey(credential, response));
@@ -640,12 +676,13 @@ public class MainActivity extends Activity {
         } catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_odczytac_kluczy_hmac)); }
     }
     private void startHmac(boolean setup, int index) {
+        if (!canUseSecurityKey(setup)) return;
         try {
             byte[] challenge = setup ? vault.newHmacChallenge() : vault.hmacChallenge(index);
             int slot = setup ? 0 : vault.hmacSlot(index);
             hmacKeyFlow.start(challenge, slot, setup, (sent, response, selected) -> {
+                if (!canUseSecurityKey(setup)) return;
                 if (setup) {
-                    if (!vault.isUnlocked()) throw new IllegalStateException("Sejf jest zablokowany");
                     vault.registerHmacKey(sent, response, selected, nextKeyName(vault.hmacKeys(), "HMAC "));
                     showNotice(getString(R.string.msg_klucz_dodany_sprawdz_odblokowanie_zachowaj_haslo));
                 } else unlocked(vault.unlockHmacKey(index, response));
@@ -653,6 +690,7 @@ public class MainActivity extends Activity {
         } catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_otworzyc_ustawien_klucza_hmac)); }
     }
     private void securitySettings() {
+        if (!canUseVault()) return;
         if (!vault.hasPassword()) { chooseCredentialSetup(null); return; }
         java.util.ArrayList<String> options = new java.util.ArrayList<>(); options.add(getString(R.string.credential_change)); options.add(getString(R.string.credential_disable));
         if (android.os.Build.VERSION.SDK_INT >= 28) options.add(vault.hasBiometric() ? getString(R.string.msg_wylacz_odcisk_palca) : getString(R.string.msg_wlacz_odcisk_palca));
@@ -661,11 +699,13 @@ public class MainActivity extends Activity {
         if (vault.hasYubiKey() || vault.hasHmacKey()) options.add(getString(R.string.msg_usun_klucz_bezpieczenstwa));
         boolean biometricAtOpen = vault.hasBiometric(), keysAtOpen = vault.hasYubiKey() || vault.hasHmacKey();
         AppDialog securityDialog = new AppDialog.Builder(this).setTitle(getString(R.string.msg_zabezpieczenie_dostepu)).keepOpenOnItemSelection().setItems(options.toArray(new String[0]), (d, which) -> {
+            if (!canUseVault() || d != this.securityDialog) return;
             String choice = options.get(which);
             if (choice.equals(getString(R.string.credential_change))) confirmSecurityAction(() -> chooseCredentialSetup(null));
             else if (choice.equals(getString(R.string.credential_disable))) confirmSecurityAction(() -> new AppDialog.Builder(this).setTitle(getString(R.string.msg_wylaczyc_haslo))
                 .setMessage(getString(R.string.msg_kody_beda_dostepne_po_otwarciu_aplikacji_biometria))
                 .setNegativeButton(getString(R.string.msg_anuluj), null).setPositiveButton(getString(R.string.msg_wylacz), (dialog, button) -> {
+                    if (!canUseVault()) return;
                     try { vault.disablePassword(accounts); resetLockTimer(); showNotice(getString(R.string.msg_haslo_wylaczone)); }
                     catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_wylaczyc_hasla)); }
                 }).show());
@@ -674,7 +714,7 @@ public class MainActivity extends Activity {
                 try { vault.disableBiometric(); showNotice(getString(R.string.msg_odblokowanie_biometryczne_wylaczone)); }
                 catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_zmienic_ustawienia)); }
             }, null);
-            else if (choice.equals(getString(R.string.msg_czas_automatycznej_blokady))) lockTimeoutSettings();
+            else if (choice.equals(getString(R.string.msg_czas_automatycznej_blokady))) confirmSecurityAction(this::lockTimeoutSettings);
             else if (choice.equals(getString(R.string.msg_dodaj_klucz_bezpieczenstwa))) confirmSecurityAction(() -> chooseKeyMethod(true));
             else confirmSecurityAction(this::chooseKeyToRemove);
         }).setNegativeButton(getString(R.string.msg_anuluj), null).create();
@@ -688,6 +728,8 @@ public class MainActivity extends Activity {
                 }
             });
         }));
+        this.securityDialog = securityDialog;
+        securityDialog.setOnDismissListener(d -> { if (d == this.securityDialog) this.securityDialog = null; });
         securityDialog.show();
     }
     private void confirmSecurityAction(Runnable action) {
@@ -702,6 +744,7 @@ public class MainActivity extends Activity {
         new AppDialog.Builder(this).setTitle(getString(R.string.msg_czas_automatycznej_blokady))
             .setMessage(getString(R.string.msg_aplikacja_blokuje_sie_po_wybranym_czasie_bezczynnosci))
             .setSingleChoiceItems(labels, checked, (d, which) -> {
+                if (!canUseVault()) return;
                 getSharedPreferences("settings", MODE_PRIVATE).edit().putLong("lock_timeout_seconds", values[which]).apply();
                 resetLockTimer(); showNotice(getString(R.string.msg_czas_blokady) + labels[which]);
             }).setNegativeButton(getString(R.string.msg_anuluj), null).show();
@@ -712,6 +755,7 @@ public class MainActivity extends Activity {
             for (int i = 0; i < fido.length(); i++) names[i] = fido.getJSONObject(i).getString("name") + " · FIDO2";
             for (int i = 0; i < hmac.length(); i++) names[fido.length() + i] = hmac.getJSONObject(i).getString("name") + " · HMAC";
             new AppDialog.Builder(this).setTitle(getString(R.string.msg_usun_klucz_bezpieczenstwa)).setItems(names, (d, index) -> {
+                if (!canUseVault()) return;
                 try { if (index < fido.length()) vault.removeYubiKey(index); else vault.removeHmacKey(index - fido.length()); showNotice(getString(R.string.msg_klucz_usuniety_z_aplikacji)); }
                 catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_usunac_klucza)); }
             }).setNegativeButton(getString(R.string.msg_anuluj), null).show();
@@ -733,8 +777,9 @@ public class MainActivity extends Activity {
         LinearLayout fields = column(); fields.setPadding(0, 0, 0, 0); fields.addView(input);
         AlertDialog dialog = new AppDialog.Builder(this).setTitle(getString(R.string.credential_confirm)).setMessage(message).setView(fields).setNegativeButton(getString(R.string.msg_anuluj), null).setPositiveButton(getString(R.string.msg_potwierdz), null).create();
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            if (!dialog.isShowing() || !canUseVault()) return;
             char[] value = input.value();
-            try { vault.verifyPassword(value); if (!vault.isUnlocked() || loginLockout.remaining() > 0) return; loginLockout.success(restoreBiometric); dialog.dismiss(); action.run(); }
+            try { vault.verifyPassword(value); if (!canUseVault()) return; loginLockout.success(restoreBiometric); dialog.dismiss(); action.run(); }
             catch (Vault.InvalidPasswordException e) { passwordFailure(input); }
             catch (Exception e) { input.setError(getString(R.string.credential_incorrect_or_unavailable)); }
             finally { java.util.Arrays.fill(value, '\0'); }
@@ -757,6 +802,7 @@ public class MainActivity extends Activity {
         AlertDialog dialog=new AppDialog.Builder(this).setTitle(getString(R.string.credential_set_pin)).setView(fields)
             .setNegativeButton(getString(R.string.msg_anuluj), null).setPositiveButton(getString(R.string.msg_zapisz), null).create();
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            if (!dialog.isShowing() || !canUseVault()) return;
             char[] value=first.value(), confirm=second.value();
             try {
                 if (!CredentialPolicy.validPin(value)) { first.setError(getString(R.string.credential_pin_rule)); return; }
@@ -789,6 +835,7 @@ public class MainActivity extends Activity {
                 fields.removeAllViews(); fields.addView(confirmation);
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setText(R.string.msg_zapisz);
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(save -> {
+                    if (!dialog.isShowing() || !canUseVault()) return;
                     char[] confirm = confirmation.value();
                     try {
                         if (!java.util.Arrays.equals(selected[0], confirm)) { confirmation.setError(getString(R.string.credential_no_match)); return; }
@@ -832,10 +879,10 @@ public class MainActivity extends Activity {
         AlertDialog dialog = new AppDialog.Builder(this).setTitle(vault.hasPassword() ? getString(R.string.msg_zmien_haslo) : getString(R.string.msg_ustaw_haslo))
             .setView(fields).setNegativeButton(getString(R.string.msg_anuluj), null).setPositiveButton(getString(R.string.msg_zapisz), null).create();
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
-            String value = first.getText().toString();
-            if (!PasswordPolicy.valid(value)) { AppDialog.fieldError(first, getString(R.string.msg_spelnij_wszystkie_wymagania_hasla_widoczne_ponizej)); return; }
-            if (!value.contentEquals(second.getText())) { AppDialog.fieldError(second, getString(R.string.msg_hasla_nie_sa_identyczne)); return; }
-            char[] password = value.toCharArray();
+            if (!dialog.isShowing() || !canUseVault()) return;
+            if (!PasswordPolicy.valid(first.getText())) { AppDialog.fieldError(first, getString(R.string.msg_spelnij_wszystkie_wymagania_hasla_widoczne_ponizej)); return; }
+            if (!android.text.TextUtils.equals(first.getText(), second.getText())) { AppDialog.fieldError(second, getString(R.string.msg_hasla_nie_sa_identyczne)); return; }
+            char[] password = CredentialInput.read(first);
             try { vault.setPassword(password, accounts, "password"); resetLockTimer(); dialog.dismiss(); showNotice(getString(R.string.msg_haslo_zostalo_zapisane)); if (onSuccess != null) onSuccess.run(); }
             catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_ustawic_hasla_dane_pozostaly)); }
             finally { java.util.Arrays.fill(password, '\0'); }
@@ -931,6 +978,7 @@ public class MainActivity extends Activity {
             if (!issuer.isEmpty() && !name.isEmpty()) { TextView sub = text(name, 13, muted); sub.setMaxLines(1); sub.setEllipsize(android.text.TextUtils.TruncateAt.END); sub.setPadding(0, dp(3), 0, 0); names.addView(sub); }
             CodeRow row = new CodeRow(); row.account = a;
             row.code = text("", 32, accent);
+            row.code.setFilterTouchesWhenObscured(true);
             row.code.setTypeface(Typeface.create("monospace", Typeface.BOLD)); row.code.setLetterSpacing(.12f);
             row.code.setSingleLine(true); row.code.setAutoSizeTextTypeUniformWithConfiguration(20, 32, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
             row.code.setPadding(0, dp(7), 0, dp(12)); cardContent.addView(row.code);
@@ -946,7 +994,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams nextParams = new LinearLayout.LayoutParams(-1, dp(48)); nextParams.setMargins(0, dp(12), 0, 0); cardContent.addView(next, nextParams);
                 next.setOnClickListener(v -> new AppDialog.Builder(this).setTitle(getString(R.string.msg_przejsc_do_nastepnego_kodu))
                     .setMessage(getString(R.string.msg_licznik_hotp_zostanie_zwiekszony_zrob_to_po))
-                    .setNegativeButton(getString(R.string.msg_anuluj), null).setPositiveButton(getString(R.string.msg_nastepny_kod), (d, w) -> advanceHotp(index)).show());
+                    .setNegativeButton(getString(R.string.msg_anuluj), null).setPositiveButton(getString(R.string.msg_nastepny_kod), (d, w) -> advanceHotp(index, a)).show());
             }
             if (redTheme) {
                 FrameLayout footer = new FrameLayout(this); footer.setBackground(AppAppearance.accountStrip(this, false));
@@ -959,7 +1007,11 @@ public class MainActivity extends Activity {
                 footer.addView(row.hint, hintLayout);
                 card.addView(footer, new LinearLayout.LayoutParams(-1, dp(28)));
             }
-            card.setOnClickListener(v -> { String copied = row.currentCode; if (!copied.matches("[0-9]+")) return; ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(getString(R.string.msg_kod_weryfikacyjny), copied)); showNotice(getString(R.string.msg_skopiowano_kod)); });
+            card.setOnClickListener(v -> {
+                if (!canUseVault() || accounts.optJSONObject(index) != a || !row.currentCode.matches("[0-9]+")) return;
+                SensitiveClipboard.copy(this, getString(R.string.msg_kod_weryfikacyjny), row.currentCode);
+                showNotice(getString(R.string.msg_skopiowano_kod));
+            });
             reveal(card, Math.min(i * 55L, 220L));
             card.setOnLongClickListener(v -> { new AppDialog.Builder(this).setTitle(getString(R.string.msg_usunac_konto)).setMessage(getString(R.string.msg_upewnij_sie_ze_masz_inny_sposob_logowania)).setNegativeButton(getString(R.string.msg_anuluj), null).setPositiveButton(getString(R.string.msg_usun), (d,w) -> confirmAccountRemoval(index, a)).show(); return true; });
         }
@@ -983,7 +1035,7 @@ public class MainActivity extends Activity {
         }
     }
     private void reorderAccounts(int from, int to, JSONObject account) {
-        if (!vault.isUnlocked() || list == null || from < 0 || to < 0 || from >= accounts.length() || to >= accounts.length()
+        if (!canUseVault() || list == null || from < 0 || to < 0 || from >= accounts.length() || to >= accounts.length()
                 || accounts.optJSONObject(from) != account || from == to) return;
         try {
             JSONArray copy = new JSONArray(accounts.toString());
@@ -996,7 +1048,8 @@ public class MainActivity extends Activity {
             list.announceForAccessibility(getString(R.string.account_order_updated));
         } catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_zapisac_zmian)); }
     }
-    private void advanceHotp(int index) {
+    private void advanceHotp(int index, JSONObject original) {
+        if (!canUseVault() || accounts.optJSONObject(index) != original) return;
         try {
             JSONArray updated = new JSONArray(accounts.toString()); JSONObject account = updated.getJSONObject(index);
             long counter = account.getLong("counter");
@@ -1024,6 +1077,7 @@ public class MainActivity extends Activity {
         };
         dialog.setOnShowListener(ignored -> {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+                if (!dialog.isShowing() || !canUseVault()) return;
                 char[] value = input.value();
                 try {
                     vault.verifyPassword(value);
@@ -1040,13 +1094,15 @@ public class MainActivity extends Activity {
         if (fingerprint) handler.post(() -> { if (resumed) requestFingerprint.run(); });
     }
     private void removeAccount(int index, JSONObject account) {
-        if (!vault.isUnlocked() || accounts.optJSONObject(index) != account) {
+        if (!canUseVault() || accounts.optJSONObject(index) != account) {
             error(getString(R.string.removal_account_changed)); return;
         }
         try { JSONArray updated = new JSONArray(accounts.toString()); updated.remove(index); vault.save(updated); accounts = updated; renderAccounts(); }
         catch (Exception e) { error(getString(R.string.msg_nie_udalo_sie_zapisac_zmian)); }
     }
     private void addOptions() {
+        if (!canUseVault()) return;
+        if (accounts.length() >= AccountImport.MAX_ACCOUNTS) { error(getString(R.string.account_limit)); return; }
         if (accounts.length() == 0 && !vault.hasPassword()) {
             new AppDialog.Builder(this).setTitle(getString(R.string.msg_zabezpiecz_swoje_kody))
                 .setMessage(getString(R.string.msg_dane_kont_sa_szyfrowane_na_urzadzeniu_ale))
@@ -1060,7 +1116,7 @@ public class MainActivity extends Activity {
     private void showAddOptions() {
         handler.removeCallbacks(tick);
         AlertDialog dialog = new AppDialog.Builder(this).setTitle(getString(R.string.msg_dodaj_konto_2)).setItems(new String[]{getString(R.string.msg_wpisz_klucz_konfiguracji), getString(R.string.msg_zeskanuj_kod_qr)}, (d, which) -> { if (which == 0) manual(); else scan(); }).setNegativeButton(getString(R.string.msg_anuluj), null).create();
-        dialog.setOnDismissListener(d -> { handler.removeCallbacks(tick); if (resumed) handler.post(tick); });
+        dialog.setOnDismissListener(d -> { handler.removeCallbacks(tick); if (canUseVault()) handler.post(tick); });
         dialog.show();
     }
     private void scan() {
@@ -1076,57 +1132,14 @@ public class MainActivity extends Activity {
         if (backupFlow.onResult(request, result, data)) return;
         IntentResult scanResult = IntentIntegrator.parseActivityResult(request, result, data);
         if (scanResult != null) {
-            if (scanResult.getContents() != null) {
-                if (!vault.isUnlocked()) pendingQr = scanResult.getContents();
-                else handleQr(scanResult.getContents());
-            }
+            if (!failed && vault.isUnlocked()) pendingQr = scanResult.getContents();
             return;
         }
         super.onActivityResult(request, result, data);
     }
     private void handleQr(String value) {
-        try { confirmAccount(fromUri(value), value); }
+        try { confirmAccount(AccountInput.fromUri(value), value); }
         catch (Exception e) { error(getString(R.string.msg_nieprawidlowy_lub_nieobslugiwany_kod_qr) + errorMessage(e)); }
-    }
-    private JSONObject fromUri(String value) throws Exception {
-        if (value == null) throw new IllegalArgumentException(getString(R.string.msg_brak_danych));
-        Uri uri = Uri.parse(value);
-        if (!"otpauth".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) throw new IllegalArgumentException(getString(R.string.msg_nieprawidlowy_kod_otpauth));
-        String type = uri.getHost().toLowerCase(Locale.ROOT);
-        if (!"totp".equals(type) && !"hotp".equals(type)) throw new IllegalArgumentException(getString(R.string.msg_obslugiwane_sa_totp_i_hotp));
-        String path = uri.getPath();
-        String label = path == null || path.length() < 2 ? "" : path.substring(1).trim();
-        String issuer = uri.getQueryParameter("issuer");
-        issuer = issuer == null ? "" : issuer.trim();
-        String name = label;
-        int colon = label.indexOf(':');
-        if (colon >= 0) {
-            if (issuer.isEmpty()) issuer = label.substring(0, colon).trim();
-            name = label.substring(colon + 1).trim();
-        } else if (issuer.isEmpty()) {
-            issuer = label; name = "";
-        }
-        String secret = uri.getQueryParameter("secret"); if (secret == null) throw new IllegalArgumentException(getString(R.string.msg_brak_klucza));
-        String alg = uri.getQueryParameter("algorithm"); if (alg == null) alg = "SHA1"; alg = alg.toUpperCase(Locale.ROOT);
-        String digitsValue = uri.getQueryParameter("digits"), periodValue = uri.getQueryParameter("period");
-        int digits = digitsValue == null ? 6 : Integer.parseInt(digitsValue), period = periodValue == null ? 30 : Integer.parseInt(periodValue);
-        long counter = 0;
-        if ("hotp".equals(type)) {
-            String counterValue = uri.getQueryParameter("counter");
-            if (counterValue == null || !counterValue.matches("[0-9]+")) throw new IllegalArgumentException(getString(R.string.msg_kod_hotp_wymaga_licznika));
-            try { counter = Long.parseLong(counterValue); } catch (NumberFormatException e) { throw new IllegalArgumentException(getString(R.string.msg_nieprawidlowy_licznik_hotp)); }
-        }
-        return account(name, issuer == null ? "" : issuer, secret, alg, digits, period, type, counter);
-    }
-    private JSONObject account(String name, String issuer, String secret, String alg, int digits, int period, String type, long counter) throws Exception {
-        name = name.trim(); issuer = issuer.trim(); secret = secret.trim();
-        if (issuer.isEmpty()) throw new IllegalArgumentException(getString(R.string.service_required));
-        if (secret.isEmpty()) throw new IllegalArgumentException(getString(R.string.setup_key_required));
-        if (period < 1 || period > 86400) throw new IllegalArgumentException(getString(R.string.msg_nieprawidlowy_okres));
-        if (!"totp".equals(type) && !"hotp".equals(type)) throw new IllegalArgumentException(getString(R.string.msg_nieprawidlowy_typ_kodu));
-        if (counter < 0) throw new IllegalArgumentException(getString(R.string.msg_nieprawidlowy_licznik_hotp));
-        Otp.generate(secret, alg, digits, 0);
-        JSONObject a = new JSONObject(); a.put("name", name); a.put("issuer", issuer); a.put("secret", secret); a.put("algorithm", alg); a.put("digits", digits); a.put("period", period); a.put("type", type); if ("hotp".equals(type)) a.put("counter", counter); return a;
     }
     private void confirmAccount(JSONObject account, String qrData) {
         String name = account.optString("name");
@@ -1138,6 +1151,7 @@ public class MainActivity extends Activity {
             }).show();
     }
     private boolean save(JSONObject account) {
+        if (!canUseVault() || accounts.length() >= AccountImport.MAX_ACCOUNTS) return false;
         try {
             JSONArray updated = new JSONArray(accounts.toString()); updated.put(account);
             vault.save(updated); accounts = updated; renderAccounts(); return true;
@@ -1145,6 +1159,7 @@ public class MainActivity extends Activity {
     }
     private void showQrBackup(String qrData, JSONObject account) {
         LinearLayout content = column(); content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         String message = getString(R.string.qr_backup_message);
         if ("hotp".equals(account.optString("type"))) message += "\n\n" + getString(R.string.qr_backup_hotp);
         try {
@@ -1166,6 +1181,7 @@ public class MainActivity extends Activity {
         keyLabel.setPadding(0, dp(16), 0, dp(6)); content.addView(keyLabel, new LinearLayout.LayoutParams(-1, -2));
         String secret = account.optString("secret");
         TextView keyValue = text(secret, 15, ink); keyValue.setTypeface(Typeface.MONOSPACE);
+        keyValue.setFilterTouchesWhenObscured(true);
         keyValue.setBackground(background(themeColor(0xFF202E38), 14));
         keyValue.setPadding(dp(14), dp(12), dp(14), dp(12));
         content.addView(keyValue, new LinearLayout.LayoutParams(-1, -2));
@@ -1173,31 +1189,28 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams copyParams = new LinearLayout.LayoutParams(-1, dp(48)); copyParams.setMargins(0, dp(8), 0, 0);
         content.addView(copyKey, copyParams);
         copyKey.setOnClickListener(button -> {
-            copySensitive(getString(R.string.qr_backup_key_label), secret);
+            if (!canUseVault()) return;
+            SensitiveClipboard.copy(this, getString(R.string.qr_backup_key_label), secret);
             copyKey.setText(getString(R.string.qr_backup_key_copied));
         });
         Button copyData = new Button(this); copyData.setText(getString(R.string.qr_backup_copy));
         LinearLayout.LayoutParams dataParams = new LinearLayout.LayoutParams(-1, dp(48)); dataParams.setMargins(0, dp(8), 0, 0);
         content.addView(copyData, dataParams);
         copyData.setOnClickListener(button -> {
-            copySensitive(getString(R.string.qr_backup_clip_label), qrData);
+            if (!canUseVault()) return;
+            SensitiveClipboard.copy(this, getString(R.string.qr_backup_clip_label), qrData);
             copyData.setText(getString(R.string.qr_backup_copied));
         });
         new AppDialog.Builder(this).setTitle(getString(R.string.qr_backup_title))
             .setMessage(message).setView(content).setCancelable(false)
             .setPositiveButton(getString(R.string.qr_backup_saved), null).show();
     }
-    private void copySensitive(String label, String value) {
-        ClipData clip = ClipData.newPlainText(label, value);
-        android.os.PersistableBundle extras = new android.os.PersistableBundle();
-        extras.putBoolean("android.content.extra.IS_SENSITIVE", true); clip.getDescription().setExtras(extras);
-        ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(clip);
-    }
     private void manual() {
         LinearLayout fields = column(); fields.setPadding(0, 0, 0, 0);
         EditText issuer = new EditText(this); issuer.setHint(getString(R.string.service_label)); fields.addView(issuer);
         EditText name = new EditText(this); name.setHint(getString(R.string.msg_nazwa_konta_lub_adres_e_mail)); name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS); fields.addView(name);
         EditText secret = new EditText(this); secret.setHint(getString(R.string.msg_klucz_konfiguracji_base32)); secret.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS); fields.addView(secret);
+        secret.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         TextView settingsLabel = text(getString(R.string.msg_parametry_kodu), 14, ink); settingsLabel.setPadding(0, dp(12), 0, dp(6)); fields.addView(settingsLabel);
         final String[] algorithms = {"SHA1", "SHA256", "SHA512"};
         final String[] algorithmLabels = {"SHA-1", "SHA-256", "SHA-512"};
@@ -1229,10 +1242,6 @@ public class MainActivity extends Activity {
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
             if (issuer.getText().toString().trim().isEmpty()) { AppDialog.fieldError(issuer, getString(R.string.service_required)); return; }
             if (secret.getText().toString().trim().isEmpty()) { AppDialog.fieldError(secret, getString(R.string.setup_key_required)); return; }
-            try {
-                byte[] decoded = Otp.decodeBase32(secret.getText().toString().trim());
-                java.util.Arrays.fill(decoded, (byte) 0);
-            } catch (LocalizedException e) { AppDialog.fieldError(secret, errorMessage(e)); return; }
             int seconds;
             try { seconds = selected[2] == 0 ? Integer.parseInt(period.getText().toString()) : 30; }
             catch (NumberFormatException e) { AppDialog.fieldError(period, getString(R.string.msg_podaj_okres_od_1_do_86400_sekund)); return; }
@@ -1243,7 +1252,7 @@ public class MainActivity extends Activity {
                 catch (NumberFormatException e) { AppDialog.fieldError(counter, getString(R.string.msg_podaj_nieujemny_licznik_hotp)); return; }
             }
             try {
-                JSONObject a = account(name.getText().toString(), issuer.getText().toString(), secret.getText().toString(), algorithms[selected[0]], 6 + selected[1], seconds, selected[2] == 0 ? "totp" : "hotp", initialCounter);
+                JSONObject a = AccountInput.account(name.getText().toString(), issuer.getText().toString(), secret.getText().toString(), algorithms[selected[0]], 6 + selected[1], seconds, selected[2] == 0 ? "totp" : "hotp", initialCounter);
                 if (save(a)) dialog.dismiss();
             } catch (Exception e) { AppDialog.fieldError(secret, errorMessage(e)); }
         })); dialog.show();
@@ -1251,7 +1260,7 @@ public class MainActivity extends Activity {
     private String errorMessage(Exception e) {
         if (e instanceof LocalizedException) return getString(((LocalizedException) e).messageId);
         if (e instanceof NumberFormatException) return getString(R.string.error_invalid_number);
-        return e.getMessage() == null ? getString(R.string.msg_unexpected_error) : e.getMessage();
+        return getString(R.string.msg_unexpected_error);
     }
     private void error(String message) { new AppDialog.Builder(this).setTitle(getString(R.string.msg_uwaga)).setMessage(message).setPositiveButton("OK", null).show(); }
 }
